@@ -110,6 +110,71 @@ def process_excel_file(path: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+CIAN_URL = re.compile(r"https?://(?:[\w-]+\.)*cian\.ru/sale/flat/(\d+)(?:[/?#]|$)")
+CIAN_CARD = re.compile(
+    r"(?:(?P<rooms>\d+)-комн\. квартира|(?P<studio>студия)|"
+    r"многокомнатная квартира|своб\. планировка),",
+    re.IGNORECASE,
+)
+CIAN_SIZE_FLOOR = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*м²,\s*(-?\d+)\s*/\s*(\d+)\s*этаж",
+    re.IGNORECASE,
+)
+CIAN_SHARE = re.compile(r"(?:доля|(?:\d+%|\d+/\d+) квартиры),", re.IGNORECASE)
+CIAN_PRICE = re.compile(r"\s*(\d[\d\s]*)\s*₽\s*")
+
+
+def process_cian_csv(path: str) -> pd.DataFrame:
+    """Извлекает признаки из выгрузки Instant Data Scraper."""
+    df = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    rows = []
+    for row in df.itertuples(index=False, name=None):
+        listing = next((match for cell in row if (match := CIAN_URL.match(cell))), None)
+        if listing is None or any(CIAN_SHARE.match(cell) for cell in row):
+            continue
+
+        price = next((match for cell in row if (match := CIAN_PRICE.fullmatch(cell))), None)
+        for cell in row:
+            card = CIAN_CARD.match(cell)
+            size_floor = CIAN_SIZE_FLOOR.search(cell, card.end()) if card else None
+            if size_floor:
+                rooms = int(card["rooms"]) if card["rooms"] else None
+                if card["studio"]:
+                    rooms = 0
+                area = float(size_floor[1].replace(",", "."))
+                floor = int(size_floor[2])
+                total_floors = int(size_floor[3])
+                break
+        else:
+            description = " | ".join(row)
+            rooms_match = re.search(r"\b(\d+)-комнатная квартира\b", description, re.IGNORECASE)
+            area_match = re.search(
+                r"общей площадью\s+(\d+(?:[.,]\d+)?)\s*кв\.\s*м",
+                description, re.IGNORECASE,
+            )
+            floor_match = re.search(
+                r"на\s+\w+\s+(первом|втором|третьем|четвёртом|четвертом)\s+этаже\s+(\d+)-этажного",
+                description, re.IGNORECASE,
+            )
+            floor_numbers = {"первом": 1, "втором": 2, "третьем": 3, "четвёртом": 4, "четвертом": 4}
+            rooms = int(rooms_match[1]) if rooms_match else None
+            area = float(area_match[1].replace(",", ".")) if area_match else None
+            floor = floor_numbers[floor_match[1].lower()] if floor_match else None
+            total_floors = int(floor_match[2]) if floor_match else None
+
+        rows.append({
+            "id": listing[1],
+            "rooms": rooms,
+            "area": area,
+            "floor": floor,
+            "total_floors": total_floors,
+            "price": int(re.sub(r"\s", "", price[1])) if price else None,
+            "source_file": os.path.basename(path),
+        })
+
+    return pd.DataFrame(rows)
+
+
 RAW_COLUMNS = ["id", "rooms", "area", "floor", "total_floors", "price", "source_file"]
 
 
@@ -146,9 +211,10 @@ def main(folder: str, out_dir: str = "features",
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    files = glob.glob(os.path.join(folder, "*.xls*"))
+    files = sorted(glob.glob(os.path.join(folder, "*.xls*")) +
+                   glob.glob(os.path.join(folder, "*.csv")))
     if not files:
-        print(f"В папке '{folder}' не найдено Excel-файлов.")
+        print(f"В папке '{folder}' не найдено файлов Excel или CSV.")
         return
 
     os.makedirs(out_dir, exist_ok=True)
@@ -157,7 +223,8 @@ def main(folder: str, out_dir: str = "features",
     for f in files:
         print(f"Обработка: {f}")
         try:
-            df = process_excel_file(f)
+            reader = process_cian_csv if f.lower().endswith(".csv") else process_excel_file
+            df = reader(f)
             print(f"  → извлечено записей: {len(df)}")
             if not df.empty:
                 all_frames.append(df)
@@ -188,4 +255,4 @@ def main(folder: str, out_dir: str = "features",
 
 
 if __name__ == "__main__":
-    main(folder="./data", out_dir="./features")
+    main(folder=sys.argv[1] if len(sys.argv) > 1 else "./data", out_dir="./features")
