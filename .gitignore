@@ -5,3 +5,5 @@ features/
 mlruns/
 *.db
 mlartifacts/
+.venv/
+.DS_Store
