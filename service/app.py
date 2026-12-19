@@ -145,11 +145,23 @@ def get_dashboard_data(limit: int = 100) -> tuple[list[dict], dict]:
             SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS ok_count,
+                SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
                 AVG(CASE WHEN status = 'success' THEN prediction END) AS avg_price
             FROM prediction_logs
             """
         ).fetchone()
 
+        # Получаем количество запросов по дням
+        daily_rows = conn.execute(
+            """
+            SELECT
+                DATE(timestamp) AS day,
+                COUNT(*) AS requests
+            FROM prediction_logs
+            GROUP BY DATE(timestamp)
+            ORDER BY day
+            """
+        ).fetchall()
         rows = conn.execute(
             """
             SELECT id, timestamp, model, status, raw_input, features, prediction, error
@@ -173,11 +185,40 @@ def get_dashboard_data(limit: int = 100) -> tuple[list[dict], dict]:
             "error": r["error"],
         })
 
+    # Получаем общее количество запросов и успешных предсказаний
+    total = stats_row["total"] or 0
+    ok_count = stats_row["ok_count"] or 0
+
+    # Рассчитываем процент успешных запросов
+    if total > 0:
+        success_rate = round(ok_count / total * 100, 2)
+    else:
+        success_rate = None
+    # Преобразуем результат SQL-запроса в список словарей
+    daily_stats = []
+
+    for row in daily_rows:
+        daily_stats.append({
+            "day": row["day"],
+            "requests": row["requests"]
+        })
+
+    # Находим максимальное количество запросов за день
+    max_requests = max(
+        (row["requests"] for row in daily_stats),
+        default=0
+    )
+    # Передаём статистику на дашборд
     stats = {
-        "total": stats_row["total"] or 0,
-        "ok_count": stats_row["ok_count"] or 0,
+        "total": total,
+        "ok_count": ok_count,
+        "error_count": stats_row["error_count"] or 0,
+        "success_rate": success_rate,
         "avg_price": stats_row["avg_price"] or 0,
+        "daily_stats": daily_stats,
+        "max_requests": max_requests,
     }
+
     return records, stats
 
 
