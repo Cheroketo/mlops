@@ -140,3 +140,57 @@ def test_chat_reports_rag_errors(client, monkeypatch):
     )
     assert resp.status_code == 503
     assert "Ollama" in resp.get_json()["data"]
+
+def test_dashboard_stats(client):
+    """Проверяем статистику успешных и ошибочных запросов."""
+
+    # Добавляем один успешный прогноз
+    flask_app.log_prediction({}, None, 5000000, "success")
+
+    # Добавляем один ошибочный запрос
+    flask_app.log_prediction({}, None, None, "error", "Ошибка модели")
+
+    # Получаем статистику дашборда
+    records, stats = flask_app.get_dashboard_data()
+
+    # Проверяем количество запросов
+    assert stats["total"] == 2
+    assert stats["ok_count"] == 1
+    assert stats["error_count"] == 1
+
+    # Проверяем процент успешных запросов
+    assert stats["success_rate"] == 50
+
+    # Проверяем среднюю стоимость
+    assert stats["avg_price"] == 5000000
+
+    # Проверяем отображение статистики на странице
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+    assert "50.0%" in response.get_data(as_text=True)
+
+def test_empty_dashboard(client):
+    """Проверяем работу дашборда при пустой базе данных."""
+
+    # Получаем данные из пустой тестовой базы
+    records, stats = flask_app.get_dashboard_data()
+
+    # Проверяем отсутствие запросов
+    assert records == []
+    assert stats["total"] == 0
+    assert stats["ok_count"] == 0
+    assert stats["error_count"] == 0
+
+    # Проверяем отсутствие процента успешности
+    assert stats["success_rate"] is None
+
+    # Проверяем отсутствие данных для графика
+    assert stats["daily_stats"] == []
+    assert stats["max_requests"] == 0
+
+    # Проверяем доступность страницы
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+
+    # Проверяем сообщение при отсутствии данных
+    assert "Пока нет запросов." in response.get_data(as_text=True)

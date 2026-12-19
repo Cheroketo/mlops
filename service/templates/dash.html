@@ -42,11 +42,67 @@
       <div class="val" style="color:#116329;">{{ stats.ok_count }}</div>
     </div>
     <div class="card">
+  <div class="label">Ошибочных запросов</div>
+  <div class="val" style="color:#cf222e;">
+    {{ stats.error_count }}
+  </div>
+</div>
+
+<!-- Процент успешных запросов -->
+<div class="card">
+  <div class="label">Успешность запросов</div>
+  <div class="val" style="color:#0969da;">
+    {% if stats.success_rate is not none %}
+      {{ stats.success_rate }}%
+    {% else %}
+      —
+    {% endif %}
+  </div>
+</div>
+    <div class="card">
       <div class="label">Средняя предсказанная цена</div>
       <div class="val">{{ "{:,.0f}".format(stats.avg_price).replace(",", " ") }} ₽</div>
     </div>
   </div>
+<!-- График количества запросов по дням -->
+<div class="card" style="margin-bottom: 20px;">
 
+  <h3>Количество запросов по дням</h3>
+
+  {% for row in stats.daily_stats %}
+
+    <div style="display: flex;
+                align-items: center;
+                gap: 15px;
+                margin-bottom: 12px;">
+
+      <!-- Дата -->
+      <div style="width: 100px;">
+        {{ row.day }}
+      </div>
+
+      <!-- График количества запросов -->
+<meter
+    min="0"
+    max="{{ stats.max_requests }}"
+    value="{{ row.requests }}"
+    style="flex: 1; height: 30px;">
+</meter>
+
+      <!-- Количество запросов -->
+      <div style="width: 40px;">
+        <b>{{ row.requests }}</b>
+      </div>
+
+    </div>
+
+  {% else %}
+
+    <p>Пока нет запросов.</p>
+
+  {% endfor %}
+
+</div>
   <table>
     <thead>
       <tr>
