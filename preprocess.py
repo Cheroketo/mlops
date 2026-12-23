@@ -123,6 +123,26 @@ CIAN_SIZE_FLOOR = re.compile(
 CIAN_SHARE = re.compile(r"(?:доля|(?:\d+%|\d+/\d+) квартиры),", re.IGNORECASE)
 CIAN_PRICE = re.compile(r"\s*(\d[\d\s]*)\s*₽\s*")
 
+def get_cian_description(row):
+    """Ищет описание квартиры в строке CSV."""
+
+    texts = []
+
+    for cell in row:
+        text = cell.strip()
+
+        # Пропускаем ссылки
+        if text.startswith("http"):
+            continue
+
+        # Пропускаем короткие надписи
+        if len(text) < 100:
+            continue
+
+        texts.append(text)
+
+    # Возвращаем самый длинный текст
+    return max(texts, key=len, default="")
 
 def process_cian_csv(path: str) -> pd.DataFrame:
     """Извлекает признаки из выгрузки Instant Data Scraper."""
@@ -164,6 +184,8 @@ def process_cian_csv(path: str) -> pd.DataFrame:
 
         rows.append({
             "id": listing[1],
+            "url": f"https://kirov.cian.ru/sale/flat/{listing[1]}/",
+            "description": get_cian_description(row),
             "rooms": rooms,
             "area": area,
             "floor": floor,

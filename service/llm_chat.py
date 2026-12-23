@@ -12,23 +12,22 @@ llm_chat.py — RAG-поиск квартир по описаниям объяв
 
 import os
 import sqlite3
+import re
 import threading
 from typing import Any
 
 from haystack import Document, Pipeline
 from haystack.components.builders import ChatPromptBuilder
 from haystack.components.retrievers.in_memory.embedding_retriever import InMemoryEmbeddingRetriever
-from haystack.components.writers import DocumentWriter
 from haystack.dataclasses import ChatMessage
 from haystack.document_stores.in_memory import InMemoryDocumentStore
-from haystack.document_stores.types import DuplicatePolicy
 from haystack_integrations.components.embedders.ollama import OllamaDocumentEmbedder, OllamaTextEmbedder
 from haystack_integrations.components.generators.ollama import OllamaChatGenerator
 
 DEFAULT_DB_PATH = "features/listings.db"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_EMBED_MODEL = "nomic-embed-text"
-DEFAULT_LLM_MODEL = "qwen3.8:latest"
+DEFAULT_LLM_MODEL = "qwen2.5:3b"
 DEFAULT_TOP_K = 5
 
 PROMPT_TEMPLATE = [
@@ -39,7 +38,7 @@ PROMPT_TEMPLATE = [
         "Указывай адрес, площадь, комнаты, этаж и цену найденных вариантов."
     ),
     ChatMessage.from_user(
-        "Контекст (объявления domclick):\n"
+        "Контекст (объявления Циан):\n"
         "{% for document in documents %}"
         "---\n{{ document.content }}\n"
         "{% endfor %}"
@@ -117,6 +116,64 @@ def load_documents(db_path: str | None = None) -> list[Document]:
         raise ChatError("В базе нет описаний объявлений. Запустите python extract_descriptions.py")
     return documents
 
+def build_vector_index(db_path: str) -> None:
+    """Создаёт и сохраняет векторный индекс объявлений."""
+
+    # Получаем настройки Ollama
+    cfg = _config()
+
+    # Загружаем объявления из SQLite
+    documents = load_documents(db_path)
+
+    print(f"Начинаем векторизацию {len(documents)} объявлений")
+
+    # Создаём векторное хранилище
+    store = InMemoryDocumentStore(
+        embedding_similarity_function="cosine"
+    )
+
+    # Создаём компонент векторизации
+    embedder = OllamaDocumentEmbedder(
+        model=cfg["embed_model"],
+        url=cfg["ollama_url"],
+        progress_bar=True,
+    )
+
+    # Получаем эмбеддинги объявлений
+    result = embedder.run(documents=documents)
+
+    # Записываем документы с эмбеддингами в хранилище
+    store.write_documents(result["documents"])
+
+    # Сохраняем индекс на диск
+    index_path = os.path.splitext(db_path)[0] + "_index.json"
+    store.save_to_disk(index_path)
+
+    print(f"Индекс сохранён в {index_path}")
+    print(f"Количество документов: {store.count_documents()}")
+
+
+def price_filter(question):
+    """Извлекает ограничение стоимости из вопроса пользователя."""
+
+    match = re.search(
+        r"\bдо\s+(\d+(?:[.,]\d+)?)\s*(?:млн|миллион\w*)\b",
+        question,
+        re.I,
+    )
+
+    if not match:
+        return None
+
+    # Переводим миллионы в рубли
+    limit = round(float(match[1].replace(",", ".")) * 1_000_000)
+
+    return {
+        "field": "meta.price",
+        "operator": "<=",
+        "value": limit,
+    }
+
 
 class _RagEngine:
     """Ленивая инициализация индекса и RAG-пайплайна Haystack."""
@@ -132,24 +189,18 @@ class _RagEngine:
         cfg = _config()
         self._top_k = max(1, min(cfg["top_k"], 20))
 
-        documents = load_documents(cfg["db_path"])
-        store = InMemoryDocumentStore(embedding_similarity_function="cosine")
+        # Определяем путь к сохранённому индексу
+        index_path = os.path.splitext(cfg["db_path"])[0] + "_index.json"
 
-        index_pipeline = Pipeline()
-        index_pipeline.add_component(
-            "embedder",
-            OllamaDocumentEmbedder(
-                model=cfg["embed_model"],
-                url=cfg["ollama_url"],
-                progress_bar=False,
-            ),
-        )
-        index_pipeline.add_component(
-            "writer",
-            DocumentWriter(document_store=store, policy=DuplicatePolicy.OVERWRITE),
-        )
-        index_pipeline.connect("embedder.documents", "writer.documents")
-        index_pipeline.run({"embedder": {"documents": documents}})
+        # Проверяем наличие индекса
+        if not os.path.exists(index_path):
+            raise ChatError(
+                "Индекс не найден. Запустите "
+                "python extract_descriptions.py --data-dir data/raw"
+            )
+
+        # Загружаем готовый индекс с диска
+        store = InMemoryDocumentStore.load_from_disk(index_path)
 
         rag_pipeline = Pipeline()
         rag_pipeline.add_component(
@@ -178,7 +229,7 @@ class _RagEngine:
 
         self._document_store = store
         self._rag_pipeline = rag_pipeline
-        self._documents_count = len(documents)
+        self._documents_count = store.count_documents()
 
     def _ensure_ready(self) -> Pipeline:
         with self._lock:
@@ -206,6 +257,7 @@ class _RagEngine:
                 {
                     "embedder": {"text": question},
                     "prompt": {"question": question},
+                    "retriever": {"filters": price_filter(question)},
                 },
                 include_outputs_from={"retriever"},
             )
