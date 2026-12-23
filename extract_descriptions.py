@@ -1,15 +1,13 @@
 """
-extract_descriptions.py — извлекает описания объявлений domclick из data/*.xlsx
-в SQLite-базу, удобную для загрузки документов в Haystack RAG.
+Извлечение описаний объявлений Домклик и Циана
+из Excel и CSV-файлов.
 
-Каждое объявление становится документом: текст описания + метаданные
-(id, адрес, метро, комнаты, площадь, этаж, цена, ссылка).
+Сохранение объявлений в SQLite и создание
+векторного индекса для RAG-чат-бота.
 
 Запуск:
-    python extract_descriptions.py
-    python extract_descriptions.py --data-dir data --db features/listings.db
+    python extract_descriptions.py --data-dir data/raw
 """
-
 import argparse
 import glob
 import os
@@ -19,6 +17,8 @@ import sys
 from datetime import datetime
 
 import pandas as pd
+from preprocess import process_cian_csv
+from service.llm_chat import build_vector_index
 
 # Заголовки колонок Instant Data Scraper (одинаковые во всех выгрузках domclick)
 ID_HEADER = "sNO6x href"
@@ -155,6 +155,25 @@ def extract_listings_from_file(path: str) -> list[dict]:
         })
     return listings
 
+def extract_cian_listings(path: str) -> list[dict]:
+    """Извлекает объявления из CSV Циана."""
+
+    # Читаем объявления с помощью нашей функции
+    df = process_cian_csv(path)
+
+    # Если объявлений нет, возвращаем пустой список
+    if df.empty:
+        return []
+
+    # Оставляем только объявления с описаниями
+    df = df[df["description"] != ""].copy()
+
+    # Добавляем недостающие поля для SQLite
+    df["address"] = None
+    df["metro"] = None
+
+    # Преобразуем таблицу в список словарей
+    return df.to_dict(orient="records")
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.execute(
@@ -214,9 +233,13 @@ def main(data_dir: str = "data", db_path: str = DEFAULT_DB_PATH) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    files = sorted(glob.glob(os.path.join(data_dir, "*.xls*")))
+    # Ищем Excel-файлы Домклик и CSV-файлы Циана
+    files = sorted(
+        glob.glob(os.path.join(data_dir, "*.xls*"))
+        + glob.glob(os.path.join(data_dir, "*.csv"))
+    )
     if not files:
-        print(f"В папке '{data_dir}' не найдено Excel-файлов.")
+        print(f"В папке '{data_dir}' не найдено Excel или CSV-файлов.")
         return
 
     # Дубли по id между файлами схлопываем, оставляя самое длинное описание
@@ -224,7 +247,11 @@ def main(data_dir: str = "data", db_path: str = DEFAULT_DB_PATH) -> None:
     for path in files:
         print(f"Обработка: {path}")
         try:
-            listings = extract_listings_from_file(path)
+            # Выбираем обработчик в зависимости от формата файла
+            if path.lower().endswith(".csv"):
+                listings = extract_cian_listings(path)
+            else:
+                listings = extract_listings_from_file(path)
         except Exception as exc:
             print(f"  ⚠ ошибка: {exc}")
             continue
@@ -240,6 +267,8 @@ def main(data_dir: str = "data", db_path: str = DEFAULT_DB_PATH) -> None:
 
     saved = save_listings(list(unique.values()), db_path)
     print(f"\nСохранено {saved} уникальных описаний в '{db_path}'")
+    # Создаём векторный индекс для чат-бота
+    build_vector_index(db_path)
 
 
 if __name__ == "__main__":

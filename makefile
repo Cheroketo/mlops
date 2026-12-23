@@ -1,4 +1,4 @@
-.PHONY: mlflow app train lint test
+.PHONY: mlflow app train lint test index
 
 mlflow:
 	.venv/bin/mlflow server --host 127.0.0.1 --port 5001 --backend-store-uri sqlite:///mlflow_kirov.db
@@ -14,3 +14,6 @@ lint:
 
 test:
 	.venv/bin/python -m pytest -v
+
+index:
+	.venv/bin/python extract_descriptions.py --data-dir data/raw
